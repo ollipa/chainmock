@@ -48,6 +48,28 @@ There are multiple matching methods available that allow you to match arguments 
 
 There also exists async versions of these methods that will check for arguments in awaits instead of calls.
 
+## Checking consecutive calls
+
+Use `called_with` to check the full argument list for a call and `match_args_call` to check only the arguments you care about. Each expectation matches a separate call. You can add expectations to the same mock as the test proceeds.
+
+```python
+#! remove-prefix
+>>> teapot = Teapot()
+>>> tea = mocker(teapot).mock("add_tea")
+>>> tea.called_with("oolong")
+<chainmock._api.Assert object at ...>
+>>> teapot.add_tea("oolong")
+>>> tea.match_args_call(loose=True)
+<chainmock._api.Assert object at ...>
+>>> teapot.add_tea("black", loose=True)
+>>> State.teardown() #! hidden
+
+```
+
+As with `has_calls`, other calls can come before or after the sequence. A call between the two expected calls would break the sequence. To check the total number of calls as well, chain `call_count(2)`.
+
+For async mocks, `awaited_with` and `match_args_await` check consecutive awaits. The order of awaits can differ from the order of calls, so Chainmock tracks the two sequences independently.
+
 !!! note
 
     For more information, please see also [API reference](../api_reference.md). It contains more examples and extensive documentation about every method and function available in Chainmock.

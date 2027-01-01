@@ -316,6 +316,52 @@ class MockingTestCase:
         assert DerivedClass().static_method_with_args(2) == 3
         assert DerivedClass.static_method_with_args(2) == 3
 
+    def test_called_with_in_order(self) -> None:
+        calls = mocker(common).mock("some_function").called_with("oolong")
+        common.some_function("green")
+        common.some_function("oolong")
+        calls.called_with("black").call_count(4)
+        common.some_function("black")
+        common.some_function("white")
+        State.teardown()
+
+    def test_called_with_requires_consecutive_calls(self) -> None:
+        for calls in [[], ["black", "oolong"], ["oolong", "green", "black"]]:
+            mocker(common).mock("some_function").called_with("oolong").called_with("black")
+            for tea in calls:
+                common.some_function(tea)
+            with assert_raises(
+                AssertionError,
+                re.compile(
+                    r"Calls not found in order\.\nExpected: \[call\('oolong'\), call\('black'\)\]"
+                ),
+            ):
+                State.teardown()
+
+    def test_called_with_and_match_args_call_share_order(self) -> None:
+        class FooClass:
+            def method(self, arg: str, *, n: int) -> None:
+                pass
+
+        foo = FooClass()
+        mocker(foo).mock("method").match_args_call("a").called_with("b", n=ANY_INT)
+        foo.method("a", n=1)
+        foo.method("a", n=2)
+        foo.method("b", n=3)
+        State.teardown()
+
+        mocker(foo).mock("method").called_with("a").match_args_call(n=2)
+        foo.method("a", n=1)
+        foo.method("b", n=2)
+        with assert_raises(AssertionError, re.compile(r"including call\(n=2\)")):
+            State.teardown()
+
+    def test_match_args_call_requires_distinct_calls(self) -> None:
+        mocker(common).mock("some_function").match_args_call("a").match_args_call("a")
+        common.some_function("a")
+        with assert_raises(AssertionError, re.compile(r"Calls not found in order")):
+            State.teardown()
+
     def test_mock_instance_method_called_last_with(self) -> None:
         class FooClass:
             def method(self, arg1: str, arg2: int = 10) -> str:
@@ -962,7 +1008,14 @@ class MockingTestCase:
         assert instance() == "called"
 
     def test_mock_call_async_assert_with_non_async_method(self) -> None:
-        for method_name in ["not_awaited", "awaited_once", "awaited", "awaited_twice"]:
+        for method_name in [
+            "not_awaited",
+            "awaited_once",
+            "awaited",
+            "awaited_twice",
+            "awaited_with",
+            "match_args_await",
+        ]:
             mocked = mocker(SomeClass).mock("instance_method")
             with assert_raises(
                 AttributeError,
