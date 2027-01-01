@@ -6,7 +6,17 @@ import functools
 import inspect
 import itertools
 from collections.abc import Callable, Sequence
-from typing import Any, ClassVar, Concatenate, Literal, ParamSpec, Protocol, Self, TypeVar
+from typing import (
+    Any,
+    ClassVar,
+    Concatenate,
+    Literal,
+    NamedTuple,
+    ParamSpec,
+    Protocol,
+    Self,
+    TypeVar,
+)
 from unittest import mock as umock
 from unittest.util import safe_repr
 
@@ -37,6 +47,21 @@ def only_async(fn: Callable[Concatenate[Assert, P], T]) -> Callable[Concatenate[
     return wrapper
 
 
+class _ExpectedCall(NamedTuple):
+    call: umock._Call
+    partial: bool = False
+
+    def matches(self, actual: umock._Call) -> bool:
+        if not self.partial:
+            return actual == self.call
+        return all(arg in actual.args for arg in self.call.args) and all(
+            item in actual.kwargs.items() for item in self.call.kwargs.items()
+        )
+
+    def __repr__(self) -> str:
+        return f"including {self.call!r}" if self.partial else repr(self.call)
+
+
 class Assert:
     """Assert allows creation of assertions for mocks.
 
@@ -61,6 +86,8 @@ class Assert:
         self.__parent = parent
         self._attr_mock = attr_mock
         self.__assertions: list[Callable[..., None]] = []
+        self.__expected_calls: list[_ExpectedCall] = []
+        self.__expected_awaits: list[_ExpectedCall] = []
         self.__patch = patch
         self._kind = kind
 
@@ -203,6 +230,69 @@ class Assert:
                 "'side_effect' method is not supported when spying. Use it with mocking instead."
             )
         self._attr_mock.side_effect = value
+        return self
+
+    def called_with(self, *args: Any, **kwargs: Any) -> Self:
+        """Expect a call with exactly these arguments in the sequence of calls.
+
+        Chain with `called_with` or `match_args_call` to check consecutive calls.
+        As with `has_calls`, extra calls before and after the sequence are allowed.
+
+        Examples:
+            >>> mocker(Teapot).mock("add_tea").called_with("oolong").called_with("black")
+            <chainmock._api.Assert object at ...>
+            >>> Teapot().add_tea("oolong")
+            >>> Teapot().add_tea("black")
+
+        """
+        self.__expected_calls.append(_ExpectedCall(umock.call(*args, **kwargs)))
+        return self
+
+    @only_async
+    def awaited_with(self, *args: Any, **kwargs: Any) -> Self:
+        """Expect an await with exactly these arguments in the sequence of awaits.
+
+        Chain with `awaited_with` or `match_args_await` to check consecutive awaits.
+        Extra awaits before and after the sequence are allowed. The order in which
+        the coroutines were called is checked separately by `called_with`.
+
+        Examples:
+            >>> mocker(teapot).mock("timer").awaited_with(1).awaited_with(2)
+            <chainmock._api.Assert object at ...>
+            >>> asyncio.run(teapot.timer(1))
+            >>> asyncio.run(teapot.timer(2))
+
+        """
+        self.__expected_awaits.append(_ExpectedCall(umock.call(*args, **kwargs)))
+        return self
+
+    def match_args_call(self, *args: Any, **kwargs: Any) -> Self:
+        """Expect a call containing at least these arguments in the `called_with` sequence.
+
+        Examples:
+            >>> tea = mocker(teapot).mock("add_tea")
+            >>> tea.match_args_call(loose=True).called_with("black")
+            <chainmock._api.Assert object at ...>
+            >>> teapot.add_tea("green", loose=True)
+            >>> teapot.add_tea("black")
+
+        """
+        self.__expected_calls.append(_ExpectedCall(umock.call(*args, **kwargs), partial=True))
+        return self
+
+    @only_async
+    def match_args_await(self, *args: Any, **kwargs: Any) -> Self:
+        """Expect an await containing at least these arguments in the `awaited_with` sequence.
+
+        Examples:
+            >>> timer = mocker(teapot).mock("timer")
+            >>> timer.awaited_with(1).match_args_await(seconds=30)
+            <chainmock._api.Assert object at ...>
+            >>> asyncio.run(teapot.timer(1))
+            >>> asyncio.run(teapot.timer(2, seconds=30))
+
+        """
+        self.__expected_awaits.append(_ExpectedCall(umock.call(*args, **kwargs), partial=True))
         return self
 
     def called_last_with(self, *args: Any, **kwargs: Any) -> Self:
@@ -1195,31 +1285,21 @@ class Assert:
         *args: Any,
         **kwargs: Any,
     ) -> bool:
-        match = False
+        expected = _ExpectedCall(umock.call(*args, **kwargs), partial=True)
         if modifier == "last":
-            args_list = umock._CallList([args_list[-1]])  # noqa: SLF001
-        for call_args, call_kwargs in args_list:
-            arg_match = True
-            kwarg_match = True
-            for arg in args:
-                if arg not in call_args:
-                    arg_match = False
-                    break
-            if arg_match is False:
-                if modifier != "all":
-                    continue
-                match = False
-                break
-            for kwarg in kwargs.items():
-                if kwarg not in call_kwargs.items():
-                    kwarg_match = False
-                    break
-            if kwarg_match is False and modifier == "all":
-                match = False
-                break
-            if arg_match and kwarg_match:
-                match = True
-        return match
+            return expected.matches(args_list[-1])
+        if modifier == "all":
+            return bool(args_list) and all(expected.matches(call) for call in args_list)
+        return any(expected.matches(call) for call in args_list)
+
+    @staticmethod
+    def _assert_sequence(kind: str, expected: list[_ExpectedCall], actual: umock._CallList) -> None:
+        for start in range(len(actual) - len(expected) + 1):
+            if all(item.matches(actual[start + i]) for i, item in enumerate(expected)):
+                return
+        raise AssertionError(
+            f"{kind} not found in order.\nExpected: {expected}\n  Actual: {actual}"
+        )
 
     def _awaits_repr(self) -> str:
         """Renders self.mock_awaits as a string.
@@ -1245,6 +1325,10 @@ class Assert:
         return f"{call_count} times"
 
     def _validate(self) -> None:
+        if self.__expected_calls:
+            self._assert_sequence("Calls", self.__expected_calls, self._attr_mock.call_args_list)
+        if self.__expected_awaits:
+            self._assert_sequence("Awaits", self.__expected_awaits, self._attr_mock.await_args_list)
         while len(self.__assertions) > 0:
             assertion = self.__assertions.pop()
             assertion()

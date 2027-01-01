@@ -14,6 +14,10 @@ Types of changes:
 
 ## Unreleased
 
+### Added
+
+- Chain `called_with` and `match_args_call` to check consecutive calls with exact or partial arguments. Use `awaited_with` and `match_args_await` for consecutive awaits.
+
 ## Release 3.0.0
 
 ### Added

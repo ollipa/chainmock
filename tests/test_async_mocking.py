@@ -40,6 +40,33 @@ class AsyncMockingTestCase:
         assert await SomeClass.async_static_method() == "static_value"
         assert await SomeClass().async_static_method() == "static_value"
 
+    async def test_awaited_with_tracks_await_order_separately_from_calls(self) -> None:
+        mocked = mocker(common).mock("some_async_function")
+        mocked.called_with("a").called_with("b")
+        mocked.awaited_with("b").match_args_await("a")
+        first = common.some_async_function("a")
+        second = common.some_async_function("b")
+        await second
+        await first
+        State.teardown()
+
+    async def test_match_args_await_in_order(self) -> None:
+        class FooClass:
+            async def method(self, arg: str, *, n: int) -> None:
+                pass
+
+        foo = FooClass()
+        mocker(foo).mock("method").match_args_await(n=1).awaited_with("b", n=2)
+        await foo.method("a", n=1)
+        await foo.method("b", n=2)
+        State.teardown()
+
+        mocker(foo).mock("method").match_args_await(n=2).awaited_with("a", n=1)
+        await foo.method("a", n=1)
+        await foo.method("b", n=2)
+        with assert_raises(AssertionError, re.compile(r"Awaits not found in order")):
+            State.teardown()
+
     async def test_mock_async_instance_method_awaited_last_with(self) -> None:
         class FooClass:
             async def method(self, arg1: str, arg2: int = 10) -> str:
